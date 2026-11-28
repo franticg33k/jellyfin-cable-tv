@@ -25,6 +25,7 @@ public class ChannelStore
     private readonly ChangeSignal _signal;
     private readonly Lock _rebuildLock = new();
     private IReadOnlyList<ChannelSnapshot>? _channels;
+    private string? _fingerprint;
     private Dictionary<string, ChannelSnapshot> _byId = new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
@@ -67,6 +68,12 @@ public class ChannelStore
         => Build(definition, Plugin.Instance?.Configuration ?? new PluginConfiguration(), _resolver.SharedContext()).Timeline;
 
     /// <summary>
+    /// Gets a value indicating whether the last rebuild changed anything a client could see: the channel list, a
+    /// channel's name, number, category or logo, or its schedule.
+    /// </summary>
+    public bool LastRebuildChanged { get; private set; } = true;
+
+    /// <summary>
     /// Re-resolves every enabled channel's pool from the current configuration.
     /// </summary>
     /// <returns>The new snapshots.</returns>
@@ -106,12 +113,33 @@ public class ChannelStore
                 .ToList();
             Volatile.Write(ref _byId, ordered.GroupBy(c => c.Definition.Id, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase));
             Volatile.Write(ref _channels, ordered);
+            var fingerprint = Fingerprint(ordered);
+            LastRebuildChanged = fingerprint != _fingerprint;
+            _fingerprint = fingerprint;
             _resolver.Trim(context);
             _resolver.ShareContext(context);
             _logger.LogInformation("Built {Count} Cable TV channels in {Elapsed} ms", ordered.Count, started.ElapsedMilliseconds);
             return ordered;
         }
     }
+
+    /// <summary>
+    /// A string that changes whenever something a client shows about the channels changes.
+    /// </summary>
+    /// <param name="channels">The channels, in order.</param>
+    /// <returns>The fingerprint.</returns>
+    internal static string Fingerprint(IEnumerable<ChannelSnapshot> channels)
+        => string.Join(
+            '\n',
+            channels.Select(c => string.Join(
+                '|',
+                c.Definition.Id,
+                c.Definition.Number,
+                c.Definition.Name,
+                c.Definition.Category,
+                c.Timeline.Version,
+                c.Logo?.LocalPath,
+                c.Logo?.RemoteUrl)));
 
     private LogoRef? ResolveLogo(ChannelDefinition definition, PluginConfiguration config)
     {

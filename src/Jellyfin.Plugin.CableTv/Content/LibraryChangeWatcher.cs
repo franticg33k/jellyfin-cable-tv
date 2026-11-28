@@ -121,7 +121,7 @@ public sealed class LibraryChangeWatcher : IHostedService, IDisposable
                 if (_debounce.TakeDue(now))
                 {
                     _logger.LogInformation("The library changed; rebuilding Cable TV channels");
-                    _refresher.RequestRebuild();
+                    _refresher.RequestRebuild(onlyIfChanged: true);
                 }
             }
         }
