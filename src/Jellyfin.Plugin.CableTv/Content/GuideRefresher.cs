@@ -21,6 +21,7 @@ public class GuideRefresher
     private readonly ChannelStore _store;
     private bool _running;
     private bool _pending;
+    private bool _pendingFull;
     private readonly ITaskManager _taskManager;
     private readonly ILogger<GuideRefresher> _logger;
 
@@ -41,13 +42,18 @@ public class GuideRefresher
     /// Rebuilds in the background and returns at once. Requests that arrive while a rebuild runs are folded into one
     /// more rebuild afterwards, so saving settings several times in a row costs at most two rebuilds and never blocks.
     /// </summary>
-    public void RequestRebuild()
+    /// <param name="onlyIfChanged">
+    /// Skip Jellyfin's guide refresh when the rebuild changed nothing a client shows. For a rebuild started by a library
+    /// scan, which usually changes nothing for most channels. A folded-in request for a full refresh wins.
+    /// </param>
+    public void RequestRebuild(bool onlyIfChanged = false)
     {
         lock (_gate)
         {
             if (_running)
             {
                 _pending = true;
+                _pendingFull |= !onlyIfChanged;
                 return;
             }
 
@@ -56,11 +62,12 @@ public class GuideRefresher
 
         _ = Task.Run(() =>
         {
+            var full = !onlyIfChanged;
             while (true)
             {
                 try
                 {
-                    RebuildAndRefreshGuide();
+                    RebuildAndRefreshGuide(onlyIfChanged: !full);
                 }
                 catch (Exception ex)
                 {
@@ -76,6 +83,8 @@ public class GuideRefresher
                     }
 
                     _pending = false;
+                    full = _pendingFull;
+                    _pendingFull = false;
                 }
             }
         });
@@ -84,9 +93,15 @@ public class GuideRefresher
     /// <summary>
     /// Rebuilds all channels, then queues a guide refresh.
     /// </summary>
-    public void RebuildAndRefreshGuide()
+    /// <param name="onlyIfChanged">Skip the guide refresh when the rebuild changed nothing a client shows.</param>
+    public void RebuildAndRefreshGuide(bool onlyIfChanged = false)
     {
         _store.Rebuild();
+        if (onlyIfChanged && !_store.LastRebuildChanged)
+        {
+            _logger.LogInformation("The rebuild changed nothing the guide shows; skipping the Live TV guide refresh");
+            return;
+        }
 
         var task = _taskManager.ScheduledTasks.FirstOrDefault(
             t => string.Equals(t.ScheduledTask.Key, RefreshGuideTaskKey, StringComparison.Ordinal));
